@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Hybrid Sidebar POS</title>
+    <script src="https://unpkg.com/html5-qrcode"></script>
+    <style>
+        :root { --accent: #00ff88; --dark: #0a0a0a; --panel: #161616; --blue: #2979ff; --success: #2ecc71; --danger: #ff4757; }
+        body { font-family: 'Inter', sans-serif; background: var(--dark); color: white; margin: 0; height: 100vh; display: flex; overflow: hidden; touch-action: none; }
+        
+        /* Layout */
+        .scanner-side { flex: 1; position: relative; background: #000; border-right: 1px solid #222; }
+        .ui-side { width: 350px; display: flex; flex-direction: column; background: var(--panel); position: relative; z-index: 10; }
+        #reader { width: 100% !important; height: 100% !important; border: none !important; }
+
+        /* Permanent Sidebar UI */
+        .sidebar-header { padding: 25px; background: #111; border-bottom: 1px solid #222; text-align: center; }
+        .total-amount { font-size: 2.8rem; font-weight: 800; color: var(--accent); margin: 5px 0; }
+        .cart-items { flex: 1; overflow-y: auto; padding: 10px; background: #0d0d0d; }
+        .item { display: flex; justify-content: space-between; padding: 12px; border-bottom: 1px solid #222; border-radius: 8px; cursor: pointer; }
+        .item.selected { background: rgba(255, 71, 87, 0.2); border: 1px solid var(--danger); }
+
+        /* Permanent Checkout Button */
+        .checkout-zone { padding: 20px; background: #111; border-top: 1px solid #222; }
+        .btn { padding: 18px; border-radius: 12px; border: none; font-weight: bold; cursor: pointer; transition: 0.1s; font-size: 14px; width: 100%; }
+        .btn-checkout { background: var(--success); color: white; font-size: 1.1rem; box-shadow: 0 4px 15px rgba(46, 204, 113, 0.2); }
+        .swipe-info { font-size: 10px; color: #555; text-align: center; margin-top: 10px; text-transform: uppercase; }
+
+        /* THE HIDDEN DRAWER (Delete/Inventory) */
+        .extra-drawer { 
+            position: fixed; right: -300px; top: 0; width: 280px; height: 100%; 
+            background: #1a1a1a; border-left: 2px solid var(--blue); z-index: 100;
+            display: flex; flex-direction: column; gap: 15px; padding: 30px 20px;
+            transition: right 0.4s cubic-bezier(0.16, 1, 0.3, 1);
+            box-shadow: -10px 0 30px rgba(0,0,0,0.8);
+        }
+        .extra-drawer.open { right: 0; }
+        .btn-danger { background: var(--danger); color: white; }
+        .btn-manage { background: var(--blue); color: white; }
+
+        /* Inventory Panel (Fullscreen Overlay) */
+        #inv-panel { position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: #0d0d0d; z-index: 200; padding: 30px; box-sizing: border-box; display: none; overflow-y: auto; }
+        input { width: 100%; padding: 14px; margin: 8px 0; border-radius: 8px; border: 1px solid #333; background: #000; color: white; box-sizing: border-box; }
+
+        @media print {
+            body * { visibility: hidden; }
+            #receipt-print, #receipt-print * { visibility: visible; color: black !important; }
+            #receipt-print { position: absolute; left: 0; top: 0; width: 100%; font-family: 'Courier New', monospace; }
+        }
+    </style>
+</head>
+<body ontouchstart="handleTouchStart(event)" ontouchmove="handleTouchMove(event)">
+
+<div class="scanner-side">
+    <div id="reader"></div>
+</div>
+
+<div class="ui-side">
+    <div class="sidebar-header">
+        <div style="font-size: 12px; color: #888;" id="shop-name-display">MY STORE</div>
+        <div class="total-amount" id="total-display">₱0.00</div>
+    </div>
+    
+    <div class="cart-items" id="cart-list">
+        </div>
+
+    <div class="checkout-zone">
+        <button class="btn btn-checkout" onclick="completeCheckout()">CHECKOUT & PRINT</button>
+        <div class="swipe-info">← Swipe for Delete/Tools</div>
+    </div>
+</div>
+
+<div id="extra-drawer" class="extra-drawer">
+    <h3 style="color: var(--blue); margin-top: 0;">Management</h3>
+    <p style="font-size: 12px; color: #888;">Selected items will be removed from current sale.</p>
+    
+    <button class="btn btn-danger" onclick="deleteSelectedCart()">DELETE SELECTED</button>
+    <button class="btn btn-danger" style="background:#440000" onclick="clearCart()">RESET ALL</button>
+    
+    <hr style="border: 0; border-top: 1px solid #333; margin: 10px 0;">
+    
+    <button class="btn btn-manage" onclick="toggleInv(true)">OPEN INVENTORY</button>
+    <button class="btn" style="background: #333; color: white;" onclick="closeDrawer()">CLOSE TOOLS</button>
+</div>
+
+<div id="inv-panel">
+    <div style="display:flex; justify-content: space-between; align-items: center;">
+        <h2>Store Inventory</h2>
+        <button onclick="toggleInv(false)" style="background:none; border:none; color:var(--danger); font-size:28px;">&times;</button>
+    </div>
+    <input type="text" id="shop-name-input" onchange="updateShopName()" placeholder="Shop Name">
+    <hr style="border: 1px solid #222; margin: 20px 0;">
+    <div style="display:flex; gap:8px;">
+        <input type="text" id="in-bc" placeholder="Barcode ID">
+        <button onclick="isCapture = true; alert('Scan Now')" style="background:var(--blue); color:white; border:none; padding:0 20px; border-radius:8px;">SCAN</button>
+    </div>
+    <input type="text" id="in-nm" placeholder="Product Name">
+    <input type="number" id="in-pr" placeholder="Price (PHP)">
+    <button class="btn btn-checkout" style="width:100%" onclick="saveItem()">SAVE TO DATABASE</button>
+    <div id="inv-list-area" style="margin-top: 20px;"></div>
+</div>
+
+<div id="receipt-print" style="display:none; text-align: center; padding: 20px;">
+    <h2 id="p-shop"></h2>
+    <p id="p-date"></p>
+    <hr style="border-top:1px dashed #000;">
+    <div id="p-items" style="text-align: left;"></div>
+    <hr style="border-top:1px dashed #000;">
+    <h3 id="p-total" style="text-align: right;"></h3>
+</div>
+
+<script>
+    let inventory = JSON.parse(localStorage.getItem('pos_inventory')) || {};
+    let shopName = localStorage.getItem('pos_shop_name') || "MY STORE";
+    let cart = [];
+    let selectedCartIndices = new Set();
+    let isCapture = false;
+    let xDown = null;
+    const php = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
+
+    // Swipe Handling
+    function handleTouchStart(evt) { xDown = evt.touches[0].clientX; }
+    function handleTouchMove(evt) {
+        if (!xDown) return;
+        let xDiff = xDown - evt.touches[0].clientX;
+        if (xDiff > 50) document.getElementById('extra-drawer').classList.add('open'); // Swipe Left to see tools
+        if (xDiff < -50) document.getElementById('extra-drawer').classList.remove('open'); // Swipe Right to hide
+        xDown = null;
+    }
+    function closeDrawer() { document.getElementById('extra-drawer').classList.remove('open'); }
+
+    // Audio
+    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    function playBeep(f) {
+        const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+        o.type = 'triangle'; o.frequency.setValueAtTime(f, audioCtx.currentTime);
+        g.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.2);
+        o.connect(g); g.connect(audioCtx.destination); o.start(); o.stop(audioCtx.currentTime + 0.2);
+    }
+
+    // POS Engine
+    function onScan(code) {
+        if (isCapture) {
+            document.getElementById('in-bc').value = code;
+            playBeep(900); isCapture = false; return;
+        }
+        const prod = inventory[code];
+        if (prod) {
+            playBeep(850);
+            cart.push({ ...prod, code });
+            updateCartUI();
+            scanner.pause(); setTimeout(() => scanner.resume(), 1200);
+        }
+    }
+
+    function updateCartUI() {
+        const list = document.getElementById('cart-list');
+        list.innerHTML = ""; let total = 0;
+        cart.forEach((item, i) => {
+            total += item.price;
+            list.innerHTML += `<div class="item ${selectedCartIndices.has(i) ? 'selected' : ''}" onclick="toggleCartSelection(${i})">
+                <span><b>${item.name}</b><br><small style="color:#555">${item.code}</small></span>
+                <span style="color:var(--accent)">${php.format(item.price)}</span>
+            </div>`;
+        });
+        document.getElementById('total-display').innerText = php.format(total);
+    }
+
+    function toggleCartSelection(i) { 
+        selectedCartIndices.has(i) ? selectedCartIndices.delete(i) : selectedCartIndices.add(i); 
+        updateCartUI(); 
+    }
+
+    function deleteSelectedCart() { 
+        cart = cart.filter((_, i) => !selectedCartIndices.has(i)); 
+        selectedCartIndices.clear(); 
+        updateCartUI(); 
+        closeDrawer();
+    }
+
+    function clearCart() { cart = []; selectedCartIndices.clear(); updateCartUI(); closeDrawer(); }
+
+    function completeCheckout() {
+        if(cart.length === 0) return;
+        playBeep(1100);
+        document.getElementById('p-shop').innerText = shopName;
+        document.getElementById('p-date').innerText = new Date().toLocaleString();
+        document.getElementById('p-items').innerHTML = cart.map(i => `<div style="display:flex; justify-content:space-between"><span>${i.name}</span><span>${php.format(i.price)}</span></div>`).join('');
+        document.getElementById('p-total').innerText = "TOTAL: " + document.getElementById('total-display').innerText;
+        window.print();
+        cart = []; updateCartUI();
+    }
+
+    function saveItem() {
+        const bc = document.getElementById('in-bc').value, nm = document.getElementById('in-nm').value, pr = document.getElementById('in-pr').value;
+        if(bc && nm && pr) {
+            inventory[bc] = { name: nm, price: parseFloat(pr) };
+            localStorage.setItem('pos_inventory', JSON.stringify(inventory));
+            renderInvList();
+        }
+    }
+
+    function updateShopName() {
+        shopName = document.getElementById('shop-name-input').value;
+        localStorage.setItem('pos_shop_name', shopName);
+        document.getElementById('shop-name-display').innerText = shopName;
+    }
+
+    function renderInvList() {
+        document.getElementById('inv-list-area').innerHTML = Object.keys(inventory).map(k => `
+            <div style="background:#1a1a1a; padding:12px; margin-bottom:8px; border-radius:10px; display:flex; justify-content:space-between;">
+                <div><b>${inventory[k].name}</b><br><small>${k}</small></div>
+                <div style="color:var(--blue)">${php.format(inventory[k].price)}</div>
+            </div>`).join('');
+    }
+
+    function toggleInv(show) { 
+        document.getElementById('inv-panel').style.display = show ? 'block' : 'none'; 
+        if(show) { renderInvList(); closeDrawer(); }
+    }
+
+    const scanner = new Html5QrcodeScanner("reader", { fps: 20, qrbox: { width: 300, height: 180 } });
+    scanner.render(onScan);
+    document.getElementById('shop-name-display').innerText = shopName;
+    document.getElementById('shop-name-input').value = shopName;
+</script>
+</body>
+</html>
